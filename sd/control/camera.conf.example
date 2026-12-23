@@ -1,0 +1,75 @@
+# LSC IPC202KS3 AV130L local control v0.3.0-rc1. Edit this file only; reboot to apply.
+# Example only: preparation tool copies this to a private camera.conf.
+# Tested baseline: firmware 6.2023.79.159, v0.2 dual H264 + local NTP.
+# Tested native main/sub H.264 and AAC; other settings are candidate options.
+
+[wifi]
+# AV130L supports sd mode only: LAN credentials applied in RAM every boot.
+mode=sd
+ssid=YOUR_WIFI
+password=YOUR_PASSWORD
+
+[time]
+# Private IPv4 NTP server, or off; no public fallback.
+ntp_server=off
+# UTC, Europe/Madrid or a POSIX TZ string. Automatic CET/CEST for Madrid.
+timezone=UTC
+
+[main]
+# 2304x1296, 1920x1080, 1280x720. h264 (verified) or h265 (experimental).
+resolution=2304x1296
+codec=h264
+# FPS 5..15, GOP 5..120 frames; bitrate/max 64..2048 kbps.
+fps=15
+gop=30
+bitrate=1536
+max_bitrate=1536
+# cbr, vbr, avbr. In CBR, bitrate must equal max_bitrate.
+rate_control=avbr
+
+[sub]
+# 0 disables the RTSP substream; 1 enables it.
+enabled=1
+# 640x360, 320x240, 320x192. Non-stock encoder combinations require testing.
+resolution=640x360
+codec=h264
+# FPS 5..15, GOP 5..120 frames; bitrate/max 64..1024 kbps.
+fps=15
+gop=30
+bitrate=512
+max_bitrate=512
+rate_control=avbr
+
+[image]
+# Native sensor inversion: 0 or 1 (stock=1).
+sensor_inverted=1
+# AV130L: IR only, stock. Kept for config compatibility with the earlier camera.
+night_mode=ir
+# stock or off (one-time LED request after association).
+status_led=stock
+# Automatic native switching, or forced day/night. Stock is auto.
+day_night=auto
+# stock, 50 or 60 Hz. Select your local mains frequency if needed.
+anti_flicker=stock
+# stock = leave ISP unchanged, or 0..100. 50 maps to native neutral.
+brightness=stock
+contrast=stock
+sharpness=stock
+
+[audio]
+# 1 = native AAC on both streams (verified); 0 = verified video-only mode.
+rtsp_enabled=1
+# stock or 0..10. 0 requests mute, not a hardware privacy guarantee.
+mic_volume=stock
+speaker_volume=stock
+
+[osd]
+enabled=1
+# ymd=YYYY-MM-DD, dmy=DD/MM/YYYY, mdy=MM/DD/YYYY.
+date_format=ymd
+time_format=24h
+
+[onvif]
+# Reserved for consistency with the previous camera. Not implemented on AV130L.
+# Leave disabled; setting enabled=1 is rejected by this build.
+enabled=0

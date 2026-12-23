@@ -1,0 +1,9 @@
+# Architecture notes
+
+The stock boot path copies the AP marker and launches the SD root `hostapd` shell hook. It verifies the exact live bundle/version/original application and patch inputs, expected mounts, and copies native configuration into tmpfs. The temporary, hash-checked native helper writes and reads back the two station credential records in private RAM files; no persistent enrollment, cloud binding or donor config is performed. The stock AP marker write precedes our checks and remains a caveat.
+
+Runtime settings are parsed as data, not sourced as shell code. The exact stock hardware template is changed only at selected encoder and sensor fields; the complete original is never distributed. Timezone is a RAM config overlay. A local NTP worker waits for association and DHCP, queries only the configured private IPv4 server, and retries/resyncs without public fallback. The SD-backed media app is reconstructed from the camera's own stock file, patched, hash-verified and bind-mounted. Native encoder/capture and two separate native RTSP listeners serve main and sub. AAC track registration uses stock audio callbacks; playback of both streams, actual audio, and local OSD time were verified in private v0.3.
+
+The firmware has residual references to a native ONVIF launcher, but the extracted firmware lacks the service executables and its hardware configuration disables support. We deliberately do not implement a replacement service or enable unsupported functionality.
+
+No vendor executable, full flash image, original encrypted stores, credentials or private logs ship here. The small model-specific patch files are only used against the exact supported app hash. The `verify_patches.py` utility verifies candidate SHA-256 values in memory without producing/installing firmware. An SD cache created on the camera is private and must not be uploaded.

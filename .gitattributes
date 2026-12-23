@@ -1,2 +1,7 @@
-# Auto detect text files and perform LF normalization
 * text=auto
+*.awk text eol=lf
+*.py text eol=lf
+hostapd text eol=lf
+*.example text eol=lf
+*.patch binary
+*.jpg binary

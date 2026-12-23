@@ -1,0 +1,22 @@
+# Do not commit credentials, private staging, backups, logs, or firmware.
+camera.conf
+_ht_ap_mode.conf
+ap-marker.private.conf
+*-SD/
+LSC_LOCAL_WORK/
+.lsc4-media/
+PRIVATE_BACKUP*/
+*.bin
+*.img
+*.dump
+*.rom
+*.log
+*.7z
+*.zip
+LOCAL_BOOT*.TXT
+RTSP_TRIAL*.TXT
+WIFI_TRIAL*.TXT
+DUMP_REPORT*.TXT
+__pycache__/
+*.pyc
+.venv/

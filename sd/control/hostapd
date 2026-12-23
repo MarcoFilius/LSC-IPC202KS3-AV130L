@@ -1,0 +1,331 @@
+#!/bin/sh
+# AV130L native local control v0.3.0-rc1. Native media unchanged; public AP marker validation.
+# Only an SD-backed copy of the running stock application is patched.
+# Separate native main and sub servers; optional AAC and boot-time controls. No cloud startup.
+# All native credential and SW setting changes are to RAM. Vendor AP marker
+# copying occurs before this hook, and is a separate stock persistent rewrite.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+LD_LIBRARY_PATH=/lib:/usr/lib:/usr/local/lib
+LC_ALL=C
+export PATH LD_LIBRARY_PATH LC_ALL
+BB=/bin/busybox
+SD=/mnt
+T=/tmp/lsc4
+APP=/usr/bin/anyka_ipc
+LOG="$SD/LOCAL_BOOT.TXT"
+WORK="$SD/LSC_LOCAL_WORK"
+ORIG=156277b80af645f1c611e8edcdf9855db76800f6b2b46c3524bb1c0e123eb68f
+PATCHED=44dfc0f88a1e03ab93caf47430db93dd4bb2308c33e62f934a7435d737ace4e4
+umask 077
+"$BB" awk '$2=="/mnt"{dev=$1;fs=$3;opts=$4}END{exit !(dev~/^\/dev\/mmcblk[0-9]+(p[0-9]+)?$/ && fs=="vfat" && opts~/(^|,)rw(,|$)/)}' /proc/mounts || exit 1
+[ ! -e "$LOG" ] || "$BB" mv -f "$LOG" "$SD/LOCAL_BOOT_PREV.TXT" || exit 1
+exec > "$LOG" 2>&1 || exit 1
+printf '%s\n' 'PROBE_VERSION=AV130_CONTROL_0.3.0_RC1' 'HOOK_ENTERED=1' 'PERSISTENT_ENROLLMENT=0'
+fail() {
+    printf 'RESULT=FAIL\nREASON=%s\nPOWER_OFF_AND_REMOVE_SD=1\n' "$1"
+    [ ! -d "$T" ] || "$BB" rm -f "$T/settings" "$T/credentials" "$T/native-helper" "$T/enc.work" "$T/enc.bak"
+    "$BB" sync
+    while :; do "$BB" sleep 60; done
+}
+sha() { out=$("$BB" sha256sum "$1" 2>/dev/null) || return 1; printf '%s' "${out%% *}"; }
+[ "$("$BB" awk '$1=="Uid:"{print $3;exit}' /proc/$$/status)" = 0 ] || fail not_root
+[ "$("$BB" cat /usr/share/BUNDLE)" = HT_IPC202KS3_GMJ_TUYA_AK3918AV130L ] || fail wrong_bundle
+[ "$("$BB" cat /usr/share/VERSION)" = 6.2023.79.159 ] || fail wrong_version
+[ "$(sha "$APP")" = 156277b80af645f1c611e8edcdf9855db76800f6b2b46c3524bb1c0e123eb68f ] || fail wrong_application
+[ "$(sha "$SD/ap-marker.awk")" = dbc673e4468d864eb5bfefb125c8e9286cfa9e8d57d1aa26ef3c986953dd7d77 ] || fail bad_ap_marker_validator
+[ -f "$SD/_ht_ap_mode.conf" ] && [ "$("$BB" wc -c < "$SD/_ht_ap_mode.conf")" -le 1024 ] || fail ap_marker_size
+"$BB" awk -f "$SD/ap-marker.awk" "$SD/_ht_ap_mode.conf" >/dev/null 2>&1 || fail wrong_ap_marker
+[ -f /tmp/_ht_ap_mode.conf ] && "$BB" cmp -s /etc/config/hostapd.conf "$SD/_ht_ap_mode.conf" || fail ap_marker_mismatch
+[ ! -e "$SD/_ht_get_log.conf" ] && [ ! -e /tmp/_ht_get_log.conf ] || fail stock_sd_logging_forbidden
+[ ! -e /tmp/_ak39_factory.ini ] && [ ! -e /tmp/_ht_av_tuning.conf ] || fail unexpected_factory_marker
+[ "$(sha "$SD/enroll-main.patch")" = cf33a3f3bbc021fa5a04525b62e8df54c13158c5a9c504c159a77fdf5b237a02 ] || fail bad_main_patch
+[ "$(sha "$SD/enroll-path.patch")" = 69129fdc30e10dcc365552687b5b09fac2e733e97d21d8228e00fc56986b1171 ] || fail bad_primary_path_patch
+[ "$(sha "$SD/enroll-backup-path.patch")" = 63075f416c8be591f7a8100695039d037e2efab0aa47662c2af0dc594520208b ] || fail bad_backup_path_patch
+[ "$(sha "$SD/config.awk")" = a1cb69d71502fcc30361bdc6cb2375df9b32bd24ad6ff28770c84e007a4814a6 ] || fail bad_control_parser
+[ "$(sha "$SD/wifi-config.awk")" = 5a4025d897031eb9a7f8d3d0547438d38e0df5d72ffb6f84ab66e254e7623f4c ] || fail bad_wifi_fallback_parser
+[ "$(sha "$SD/control-defaults.txt")" = fcb2c75bd17d759bc6d733d39ace950db9d94c40fcbcbe708c504dd72a2c4902 ] || fail bad_control_defaults
+[ "$(sha "$SD/hardware.awk")" = 12bce468dc481aec2a261379cc6757f7debb9389ab3a094839344f4094c498fc ] || fail bad_hardware_parser
+[ "$(sha /usr/local/_ht_hw_settings.ini)" = 04d25fc3d39edeac861d0b5a494e8ad97a14025331dc8e976ca6ed5230524adc ] || fail hardware_template_mismatch
+[ "$(sha "$SD/network-flag.awk")" = 30afca5442059e58a5ed09a3a2a34338dd10a1d36b8794ad28f8bb5428375977 ] || fail bad_flag_parser
+[ "$(sha "$SD/rtsp-local.patch")" = 6dd588a890f59bf917cb2e9f40075df7c303087f1c14b6f9e7e10f79795a7749 ] || fail bad_rtsp_start_patch
+[ "$(sha "$SD/rtsp-main.patch")" = e7583028bba8beca994a68a240605c11d7a6c8b4f33a59531d4218fb63701e1e ] || fail bad_rtsp_main_patch
+printf '%s\n' 'ROOT_CONFIRMED=1' 'BUILD_MATCH=1' 'ANYKA_MATCH=1' 'AP_MARKER_VALID=1'
+[ -d /sys/class/net/wlan0 ] || fail wlan0_missing
+for proc in anyka_ipc watchdog wpa_supplicant udhcpc; do
+    if "$BB" pidof "$proc" >/dev/null 2>&1; then fail unexpected_active_process; fi
+done
+"$BB" awk '$2=="/tmp"{fs=$3}END{exit(fs!="tmpfs")}' /proc/mounts || fail tmp_not_ram
+"$BB" awk '$2=="/etc/config"{fs=$3}END{exit(fs!="jffs2")}' /proc/mounts || fail unexpected_config_mount
+FREE=$("$BB" awk '/^MemAvailable:/{print $2;exit}' /proc/meminfo)
+printf 'MEM_AVAILABLE_KB=%s\n' "$FREE"
+[ -n "$FREE" ] && [ "$FREE" -ge 12000 ] 2>/dev/null || fail insufficient_memory
+[ ! -e "$T" ] || fail stale_temporary_directory
+"$BB" mkdir -m 700 "$T" || fail tmp_mkdir
+[ -f "$SD/camera.conf" ] && [ "$("$BB" wc -c < "$SD/camera.conf")" -le 4096 ] || fail missing_or_large_camera_conf
+# Never source the config as shell; never echo credentials in errors.
+# Test the new parser on public synthetic input first; its stderr contains no user data.
+printf '[wifi]\nmode=sd\nssid=TestWifi\npassword=TestPassword123\n' > "$T/parser-test.conf"
+"$BB" awk -f "$SD/config.awk" "$T/parser-test.conf" > "$T/parser-test.out" 2> "$T/parser-test.err"
+TEST_RC=$?
+printf 'CONFIG_PARSER_SELFTEST_RC=%s\n' "$TEST_RC"
+if [ "$TEST_RC" != 0 ]; then
+    "$BB" awk '/^CONFIG_(ERROR|LINE)=/{print "SELFTEST_" $0}' "$T/parser-test.out"
+    "$BB" head -c 1000 "$T/parser-test.err"
+fi
+"$BB" rm -f "$T/parser-test.conf" "$T/parser-test.out" "$T/parser-test.err"
+"$BB" awk -f "$SD/config.awk" "$SD/camera.conf" > "$T/settings" 2>/dev/null
+PARSE_RC=$?
+printf 'CONFIG_PARSER_RC=%s\n' "$PARSE_RC"
+if [ "$PARSE_RC" != 0 ]; then
+    "$BB" awk '/^CONFIG_(ERROR|LINE)=/{print}' "$T/settings"
+    # Only an exactly Wi-Fi-only configuration is eligible for the previously tested fallback.
+    # Never silently ignore explicit time/media settings or invalid Wi-Fi.
+    "$BB" awk -f "$SD/wifi-config.awk" "$SD/camera.conf" > "$T/settings" 2>/dev/null || fail invalid_camera_conf
+    "$BB" cat "$SD/control-defaults.txt" >> "$T/settings" || fail append_control_defaults
+    printf '%s\n' 'CONFIG_PARSER_FALLBACK=wifi_only'
+else
+    printf '%s\n' 'CONFIG_PARSER=full'
+fi
+SSID=$("$BB" awk 'index($0,"ssid=")==1{print substr($0,6);exit}' "$T/settings")
+PSK=$("$BB" awk 'index($0,"password=")==1{print substr($0,10);exit}' "$T/settings")
+[ -n "$SSID" ] && [ -n "$PSK" ] || fail missing_credentials
+{
+    printf '%s' "$SSID"
+    "$BB" dd if=/dev/zero bs=1 count=$((64-${#SSID})) 2>/dev/null
+    printf '%s' "$PSK"
+    "$BB" dd if=/dev/zero bs=1 count=$((64-${#PSK})) 2>/dev/null
+} > "$T/credentials" || fail credential_buffer
+unset SSID PSK
+# Retain only validated nonsecret settings in RAM. Credentials are removed.
+"$BB" awk '!/^(ssid|password)=/' "$T/settings" > "$T/media.settings" || fail media_settings_write
+"$BB" rm -f "$T/settings"
+get_setting() { "$BB" awk -v key="$1" 'index($0,key "=")==1{print substr($0,length(key)+2);exit}' "$T/media.settings"; }
+SUB=$(get_setting sub.enabled); AUDIO=$(get_setting audio.rtsp_enabled)
+NTP=$(get_setting time.ntp_server); TZ_VALUE=$(get_setting time.posix_tz)
+LED=$(get_setting image.status_led)
+[ -n "$NTP" ] && [ -n "$TZ_VALUE" ] || fail missing_time_settings
+printf '%s\n' "$NTP" > "$T/ntp.server" || fail ntp_config_copy
+printf '%s\n' "$TZ_VALUE" > "$T/timezone" || fail timezone_copy
+printf '%s\n' "$LED" > "$T/status_led" || fail led_setting_copy
+printf '%s\n' "$SUB" > "$T/sub.enabled" || fail sub_setting_copy
+printf '%s\n' "$AUDIO" > "$T/audio.enabled" || fail audio_setting_copy
+# Encode 12 already validated byte values, not executable configuration text.
+VALUES=$(get_setting control_bytes)
+set -- $VALUES
+[ "$#" = 12 ] || fail control_values_count
+for value in "$@"; do
+    case "$value" in ''|*[!0-9]*) fail control_byte_invalid;; esac
+    [ "$value" -le 255 ] || fail control_byte_range
+done
+write_controls() {
+    for value in "$@"; do
+        oct=$("$BB" printf '%03o' "$value") || return 1
+        "$BB" printf "\\$oct" || return 1
+    done
+}
+write_controls "$@" > "$T/controls.bin" || fail control_buffer
+[ "$("$BB" wc -c < "$T/controls.bin")" = 12 ] || fail control_buffer_size
+printf 'SUB_ENABLED=%s\nRTSP_AUDIO_REQUESTED=%s\nTIMEZONE=%s\nNTP_SERVER=%s\n' "$SUB" "$AUDIO" "$TZ_VALUE" "$NTP"
+"$BB" cat "$T/media.settings" | "$BB" awk '!/^control_bytes=/{print "REQUESTED_" $0}' 
+[ "$("$BB" wc -c < "$T/credentials")" -eq 128 ] || fail credential_buffer_size
+printf '%s\n' 'CONFIG_VALID=1'
+
+# Snapshot the two verified 32x64 stores and software INI, never edit disk.
+SPECIAL=$("$BB" find /etc/config ! -type f ! -type d -print 2>/dev/null) || fail config_inventory
+[ -z "$SPECIAL" ] || fail unexpected_special_config_file
+"$BB" mkdir -m 700 "$T/config" || fail config_mkdir
+"$BB" cp -a /etc/config/. "$T/config/" 2>/dev/null || fail config_copy
+for file in _ht_encrypt.bin _ht_encrypt_bak.bin _ht_sw_settings.ini; do
+    [ -f "$T/config/$file" ] && "$BB" cmp -s "/etc/config/$file" "$T/config/$file" || fail config_snapshot_mismatch
+ done
+for file in _ht_encrypt.bin _ht_encrypt_bak.bin; do
+    [ "$("$BB" wc -c < "$T/config/$file")" -eq 2048 ] || fail encrypt_store_size
+ done
+"$BB" cmp -s "$T/config/_ht_encrypt.bin" "$T/config/_ht_encrypt_bak.bin" || fail native_stores_disagree
+[ ! -e "$T/config/wpa_supplicant.conf" ] || fail unexpected_existing_station_config
+"$BB" cp "$T/config/_ht_encrypt.bin" "$T/enc.original" || fail encrypt_snapshot
+"$BB" cp "$T/config/_ht_sw_settings.ini" "$T/sw.original" || fail sw_snapshot
+"$BB" awk -v from=0 -v to=1 -f "$SD/network-flag.awk" "$T/sw.original" > "$T/sw.candidate" 2>/dev/null || fail unsupported_or_configured_sw_ini
+"$BB" awk -v from=1 -v to=0 -f "$SD/network-flag.awk" "$T/sw.candidate" > "$T/sw.roundtrip" 2>/dev/null || fail flag_reverse_parse
+"$BB" cmp -s "$T/sw.original" "$T/sw.roundtrip" || fail sw_roundtrip_mismatch
+printf '%s\n' 'PRIMARY_BACKUP_IDENTICAL=1' 'SW_FORMAT_ROUNDTRIP=1' 'PERSISTED_WIFI_FLAG=0' 'PERSISTED_BIND_FLAG=0'
+ram_mounted() { "$BB" awk '$2=="/etc/config"{fs=$3}END{exit(fs!="tmpfs")}' /proc/mounts; }
+# RAM overlay first, then independent redirection of both native store paths.
+"$BB" mount -o bind "$T/config" /etc/config >/dev/null 2>&1 || fail config_bind_mount
+ram_mounted || fail config_bind_not_ram
+printf '%s\n' 'CONFIG_OVERLAY=tmpfs' 'PERSISTENT_CONFIG_HIDDEN=1'
+"$BB" cp "$T/enc.original" "$T/enc.work" && "$BB" cp "$T/enc.original" "$T/enc.bak" || fail native_work_copy
+"$BB" cp "$APP" "$T/native-helper" || fail helper_copy
+"$BB" dd if="$SD/enroll-main.patch" of="$T/native-helper" bs=1 seek=918324 conv=notrunc 2>/dev/null || fail helper_main_patch
+"$BB" dd if="$SD/enroll-path.patch" of="$T/native-helper" bs=1 seek=4190472 conv=notrunc 2>/dev/null || fail helper_primary_path_patch
+"$BB" dd if="$SD/enroll-backup-path.patch" of="$T/native-helper" bs=1 seek=4190500 conv=notrunc 2>/dev/null || fail helper_backup_path_patch
+[ "$(sha "$T/native-helper")" = 2d41ee8a71217e69571340234428c676da9676e9e2510a297ed5b52ec42de2d9 ] || fail helper_hash_mismatch
+"$BB" chmod 700 "$T/native-helper" || fail helper_permissions
+printf '%s\n' 'TEMP_HELPER_VERIFIED=1' 'BOTH_HELPER_PATHS_REDIRECTED=1'
+"$BB" timeout 20 "$T/native-helper" w "$T/credentials" >/dev/null 2>&1
+rc=$?;printf 'NATIVE_WRITE_RC=%s\n' "$rc";[ "$rc" = 0 ] || fail native_writer_failed
+for f in enc.work enc.bak; do [ "$("$BB" wc -c < "$T/$f")" -eq 2048 ] || fail native_candidate_size;done
+"$BB" cmp -s "$T/enc.work" "$T/enc.bak" || fail native_candidate_stores_disagree
+# Preserve only slots 3 and 4; every other byte comes from the live original.
+"$BB" cp "$T/enc.original" "$T/enc.candidate" || fail rebuild_original
+"$BB" dd if="$T/enc.work" of="$T/enc.candidate" bs=64 skip=3 seek=3 count=2 conv=notrunc 2>/dev/null || fail rebuild_slots
+[ "$("$BB" wc -c < "$T/enc.candidate")" -eq 2048 ] || fail rebuild_size
+for pair in original candidate; do
+    "$BB" dd if="$T/enc.$pair" of="$T/$pair.prefix" bs=64 count=3 2>/dev/null || fail prefix_read
+    "$BB" dd if="$T/enc.$pair" of="$T/$pair.suffix" bs=64 skip=5 count=27 2>/dev/null || fail suffix_read
+ done
+"$BB" cmp -s "$T/original.prefix" "$T/candidate.prefix" && "$BB" cmp -s "$T/original.suffix" "$T/candidate.suffix" || fail unrelated_records_changed
+printf '%s\n' 'OTHER_30_SLOTS_UNCHANGED=1'
+# Fresh native process rereads reconstructed primary/backup and verifies both
+# requested plaintext values. Neither temporary file may change on readback.
+"$BB" cp "$T/enc.candidate" "$T/enc.work" && "$BB" cp "$T/enc.candidate" "$T/enc.bak" || fail readback_copy
+"$BB" timeout 20 "$T/native-helper" v "$T/credentials" >/dev/null 2>&1
+rc=$?;printf 'NATIVE_READBACK_RC=%s\n' "$rc";[ "$rc" = 0 ] || fail native_readback_failed
+"$BB" cmp -s "$T/enc.work" "$T/enc.candidate" && "$BB" cmp -s "$T/enc.bak" "$T/enc.candidate" || fail readback_changed_candidate
+printf '%s\n' 'NATIVE_CREDENTIAL_ROUNDTRIP=1' 'NATIVE_BACKUP_MATCH=1'
+"$BB" rm -f "$T/credentials" "$T/native-helper" "$T/enc.work" "$T/enc.bak" "$T/"*.prefix "$T/"*.suffix
+ram_mounted || fail overlay_lost
+"$BB" cp "$T/enc.candidate" /etc/config/_ht_encrypt.bin && "$BB" cp "$T/enc.candidate" /etc/config/_ht_encrypt_bak.bin && "$BB" cp "$T/sw.candidate" /etc/config/_ht_sw_settings.ini || fail overlay_install
+"$BB" cmp -s "$T/enc.candidate" /etc/config/_ht_encrypt.bin && "$BB" cmp -s "$T/enc.candidate" /etc/config/_ht_encrypt_bak.bin && "$BB" cmp -s "$T/sw.candidate" /etc/config/_ht_sw_settings.ini || fail overlay_readback
+printf '%s\n' 'RAM_WIFI_SETTINGS_READY=1' 'OTHER_SW_SETTINGS_UNCHANGED=1' 'NO_BIND_FLAG_SET=1'
+# Overlay sectioned hardware config at its actual stock copy source and RAM
+# destination. The watchdog cannot copy an unmodified source over our settings.
+"$BB" awk -f "$SD/hardware.awk" "$T/media.settings" /usr/local/_ht_hw_settings.ini > "$T/hw.candidate" 2>/dev/null || fail hardware_transform
+[ "$("$BB" wc -c < "$T/hw.candidate")" -ge 6000 ] || fail hardware_candidate_size
+"$BB" mount -o bind "$T/hw.candidate" /usr/local/_ht_hw_settings.ini >/dev/null 2>&1 || fail hardware_overlay_mount
+"$BB" awk '$2=="/usr/local/_ht_hw_settings.ini"{fs=$3}END{exit(fs!="tmpfs")}' /proc/mounts || fail hardware_overlay_not_ram
+"$BB" cmp -s "$T/hw.candidate" /usr/local/_ht_hw_settings.ini || fail hardware_source_readback
+ram_mounted || fail config_overlay_lost
+"$BB" cp "$T/hw.candidate" /etc/config/_ht_hw_settings.ini || fail hardware_destination_copy
+"$BB" cmp -s "$T/hw.candidate" /etc/config/_ht_hw_settings.ini || fail hardware_destination_readback
+# This uClibc build uses localtime and reads /etc/TZ. It is a stock symlink
+# to /etc/config/TZ. UTC epoch stays UTC; only local display uses timezone.
+[ -L /etc/TZ ] || fail timezone_link_missing
+TZ_LINK=$("$BB" readlink /etc/TZ)
+case "$TZ_LINK" in config/TZ|/etc/config/TZ|./config/TZ) ;; *) fail unexpected_timezone_link;; esac
+printf '%s\n' "$TZ_VALUE" > /etc/config/TZ || fail timezone_ram_write
+[ "$("$BB" cat /etc/TZ)" = "$TZ_VALUE" ] || fail timezone_readback
+printf '%s\n' 'HARDWARE_CONFIG_OVERLAY=tmpfs' 'TIMEZONE_CONFIG_OVERLAY=tmpfs' 'CONTROLS_BUFFER_READY=1' 
+# Prepare SD-backed executable, not a second 6 MiB RAM copy. The Wi-Fi
+# enrollment helper was already removed. Verify every byte before binding.
+"$BB" awk '$2=="/mnt"{fs=$3;opts=$4}END{exit !(fs=="vfat" && opts !~ /(^|,)noexec(,|$)/ && opts !~ /(^|,)ro(,|$)/)}' /proc/mounts || fail sd_noexec_or_read_only
+SD_FREE=$("$BB" df -k /mnt | "$BB" awk '$NF=="/mnt"{print $(NF-2);exit}')
+[ -n "$SD_FREE" ] && [ "$SD_FREE" -ge 10000 ] 2>/dev/null || fail insufficient_sd_space
+[ ! -e "$WORK" ] || [ -d "$WORK" ] || fail unexpected_work_file
+[ -d "$WORK" ] || "$BB" mkdir "$WORK" || fail sd_work_mkdir
+if [ -f "$WORK/anyka_ipc" ] && [ "$(sha "$WORK/anyka_ipc")" = "$PATCHED" ]; then
+    printf '%s\n' 'SD_CANDIDATE_REUSED=1'
+else
+    CAND="$WORK/anyka_ipc.new"
+    [ ! -d "$CAND" ] || fail unexpected_candidate_dir
+    "$BB" rm -f "$CAND" || fail stale_candidate_remove
+    "$BB" cp "$APP" "$CAND" || fail application_copy
+    [ "$(sha "$CAND")" = "$ORIG" ] || fail application_copy_hash
+    "$BB" dd if="$SD/rtsp-local.patch" of="$CAND" bs=1 seek=914652 count=1040 conv=notrunc 2>/dev/null || fail rtsp_native_stub_patch
+    patch4() { "$BB" dd if="$SD/rtsp-main.patch" of="$CAND" bs=1 skip="$1" seek="$2" count=4 conv=notrunc 2>/dev/null; }
+    patch4 0 918644 && patch4 4 918648 && patch4 8 918924 || fail rtsp_main_patch
+    [ "$(sha "$CAND")" = "$PATCHED" ] || fail final_candidate_hash
+    [ ! -d "$WORK/anyka_ipc" ] || fail unexpected_cached_application_dir
+    "$BB" sync
+    "$BB" mv -f "$CAND" "$WORK/anyka_ipc" || fail candidate_rename
+    "$BB" sync
+    printf '%s\n' 'SD_CANDIDATE_REBUILT=1'
+fi
+[ "$(sha "$WORK/anyka_ipc")" = "$PATCHED" ] && [ -x "$WORK/anyka_ipc" ] || fail cached_candidate_validation
+"$BB" mount -o bind "$WORK/anyka_ipc" "$APP" >/dev/null 2>&1 || fail application_bind_mount
+"$BB" awk '$2=="/usr/bin/anyka_ipc"{fs=$3}END{exit(fs!="vfat")}' /proc/mounts || fail application_bind_not_sd
+[ "$(sha "$APP")" = "$PATCHED" ] || fail bound_application_hash
+printf '%s\n' 'APPLICATION_OVERLAY=vfat' 'PATCHED_APPLICATION_VERIFIED=1' 'CLOUD_START_BYPASSED=1' 'FACTORY_MODE_NOT_ENABLED=1' 'RTSP_MAIN_PORT=554' 'RTSP_MAIN_PATH=/main_ch' 'RTSP_SUB_PORT=8554' 'RTSP_SUB_PATH=/sub_ch' 
+# Match old proven AP-to-station handoff. Do not invoke wifi_driver.sh sta
+# here: its killall hostapd could terminate the current hook script.
+if "$BB" pidof udhcpd >/dev/null 2>&1; then
+    "$BB" killall udhcpd >/dev/null 2>&1 || fail ap_dhcp_stop
+    "$BB" sleep 1
+fi
+if "$BB" pidof udhcpd >/dev/null 2>&1; then fail ap_dhcp_still_running;fi
+"$BB" ifconfig wlan0 0.0.0.0 up >/dev/null 2>&1 || fail interface_reset
+"$BB" rm -f /tmp/_ht_ap_mode.conf || fail clear_ram_ap_marker
+# Do not enable stock SD application logging, which can record credentials.
+# The observer inherits the open SD log descriptor across stock lazy unmount.
+cat > "$T/time-sync.sh" <<'TIME_EOF'
+#!/bin/sh
+PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+LC_ALL=C
+export PATH LC_ALL
+BB=/bin/busybox
+T=/tmp/lsc4
+server=$("$BB" cat "$T/ntp.server")
+status() { printf '%s\n' "$*" > "$T/time.next" && "$BB" mv "$T/time.next" "$T/time.status"; }
+utc() { "$BB" date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+if [ "$server" = off ];then status "NTP_STATE=OFF UTC=$(utc)";exit 0;fi
+attempt=0
+while :; do
+    wpa=$(wpa_cli -i wlan0 status 2>/dev/null | "$BB" awk -F= '/^wpa_state=/{print $2;exit}')
+    ip=$("$BB" ifconfig wlan0 2>/dev/null | "$BB" awk '$1=="inet"{a=$2;sub(/^addr:/,"",a);print a;exit}')
+    if [ "$wpa" != COMPLETED ] || [ -z "$ip" ] || [ "$ip" = 0.0.0.0 ] || [ "$ip" = 172.14.10.1 ];then
+        status "NTP_STATE=WAIT_WIFI ATTEMPT=$attempt UTC=$(utc)";"$BB" sleep 5;continue
+    fi
+    attempt=$((attempt+1));before=$(utc)
+    status "NTP_STATE=QUERY ATTEMPT=$attempt UTC_BEFORE=$before"
+    "$BB" timeout 75 "$BB" ntpd -n -q -p "$server" > "$T/ntp.output" 2>&1
+    rc=$?;after=$(utc);year=$("$BB" date -u +%Y)
+    if [ "$rc" = 0 ] && [ "$year" -ge 2020 ] && [ "$year" -le 2037 ];then
+        status "NTP_STATE=CLOCK_VALID ATTEMPT=$attempt NTP_RC=$rc UTC_BEFORE=$before UTC_AFTER=$after"
+        "$BB" sleep 21600
+    else
+        status "NTP_STATE=RETRY ATTEMPT=$attempt NTP_RC=$rc UTC_BEFORE=$before UTC_AFTER=$after"
+        "$BB" sleep 30
+    fi
+done
+TIME_EOF
+"$BB" chmod 700 "$T/time-sync.sh" || fail time_worker_permission
+printf '%s\n' 'NTP_STATE=STARTING' > "$T/time.status" || fail time_status_create
+cat > "$T/observe.sh" <<'OBS_EOF'
+#!/bin/sh
+PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
+LC_ALL=C
+export PATH LC_ALL
+BB=/bin/busybox
+T=/tmp/lsc4
+last=0; consecutive=0; seen=0; i=0; led_done=0
+SUB=$("$BB" cat "$T/sub.enabled");AUDIO=$("$BB" cat "$T/audio.enabled");LED=$("$BB" cat "$T/status_led"); TZ=$("$BB" cat "$T/timezone");export TZ
+printf '%s\n' 'OBSERVER_STARTED=1'
+while [ "$i" -le 300 ]; do
+    app=0; "$BB" pidof anyka_ipc >/dev/null 2>&1 && app=1
+    wpa=$(wpa_cli -i wlan0 status 2>/dev/null | "$BB" awk -F= '/^wpa_state=/{print $2;exit}')
+    case "$wpa" in DISCONNECTED|INACTIVE|SCANNING|AUTHENTICATING|ASSOCIATING|ASSOCIATED|4WAY_HANDSHAKE|GROUP_HANDSHAKE|COMPLETED|INTERFACE_DISABLED) ;; *) wpa=UNKNOWN;; esac
+    ip=$("$BB" ifconfig wlan0 2>/dev/null | "$BB" awk '$1=="inet"{a=$2;sub(/^addr:/,"",a);if(a~/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)print a;exit}')
+    ip=${ip:-none}; overlay=0; "$BB" awk '$2=="/etc/config"{fs=$3}END{exit(fs!="tmpfs")}' /proc/mounts && overlay=1
+    stores=0; "$BB" cmp -s "$T/enc.candidate" /etc/config/_ht_encrypt.bin && "$BB" cmp -s /etc/config/_ht_encrypt.bin /etc/config/_ht_encrypt_bak.bin && stores=1
+    rtsp=$("$BB" awk '$4=="0A" && $2 ~ /:022A$/ {n++} END{print n+0}' /proc/net/tcp)
+    subrtsp=$("$BB" awk '$4=="0A" && $2 ~ /:216A$/ {n++} END{print n+0}' /proc/net/tcp)
+    code=$("$BB" cat "$T/rtsp.status" 2>/dev/null); case "$code" in [0-7][0-7][0-7][01]) ;; *) code=UNKNOWN;; esac
+    maincode=$(printf '%s' "$code" | "$BB" cut -c1);subcode=$(printf '%s' "$code" | "$BB" cut -c2);audiocode=$(printf '%s' "$code" | "$BB" cut -c3);ctrlcode=$(printf '%s' "$code" | "$BB" cut -c4)
+    subok=0; if [ "$SUB" = 0 ] && [ "$subcode" = 7 ];then subok=1;elif [ "$SUB" = 1 ] && [ "$subcode" = 0 ] && [ "$subrtsp" -gt 0 ];then subok=1;fi
+    audiook=0; if [ "$AUDIO" = 0 ] && [ "$audiocode" = 7 ];then audiook=1;elif [ "$AUDIO" = 1 ] && [ "$audiocode" = 0 ];then audiook=1;fi
+    hw=0; "$BB" cmp -s "$T/hw.candidate" /etc/config/_ht_hw_settings.ini && hw=1
+    if [ "$LED" = off ] && [ "$led_done" = 0 ] && [ "$wpa" = COMPLETED ];then
+        /bin/sh /usr/sbin/state_led.sh off >/dev/null 2>&1;printf 'STATUS_LED_OFF_RC=%s\n' "$?";led_done=1
+    fi
+    media=0; "$BB" awk '$2=="/usr/bin/anyka_ipc"{fs=$3}END{exit(fs!="vfat")}' /proc/mounts && media=1
+    mem=$("$BB" awk '/^MemAvailable:/{print $2;exit}' /proc/meminfo)
+    printf 'T=%s APP=%s WPA=%s IP=%s RAM_OVERLAY=%s STORE_MATCH=%s SD_APP=%s TCP_554=%s TCP_8554=%s RTSP_START_CODES=%s HW_MATCH=%s MEM_KB=%s UTC=%s LOCAL=%s\n' "$i" "$app" "$wpa" "$ip" "$overlay" "$stores" "$media" "$rtsp" "$subrtsp" "$code" "$hw" "$mem" "$("$BB" date -u '+%Y-%m-%dT%H:%M:%SZ')" "$("$BB" date '+%Y-%m-%dT%H:%M:%S%z')"
+    "$BB" cat "$T/time.status"
+    if [ "$app" = 1 ] && [ "$overlay" = 1 ] && [ "$wpa" = COMPLETED ] && [ "$ip" != none ] && [ "$ip" != 0.0.0.0 ] && [ "$ip" != 172.14.10.1 ] && [ "$media" = 1 ] && [ "$rtsp" -gt 0 ] && [ "$maincode" = 0 ] && [ "$subok" = 1 ] && [ "$audiook" = 1 ] && [ "$ctrlcode" = 0 ]; then
+        consecutive=$((consecutive+1));[ "$consecutive" -ge 3 ] && seen=1
+        if [ "$seen" = 1 ] && [ "$last" = 0 ]; then printf 'REQUESTED_RTSP_LISTENERS_SEEN=1\nCAMERA_IP=%s\n' "$ip";last=1;fi
+    else consecutive=0;fi
+    "$BB" sync
+    [ "$i" = 300 ] && break
+    i=$((i+5)); "$BB" sleep 5
+ done
+printf 'REQUESTED_RTSP_LISTENERS_SEEN=%s\nFINAL_CONSECUTIVE_SAMPLES=%s\n' "$seen" "$consecutive"
+if [ "$seen" = 1 ] && [ "$consecutive" -ge 3 ]; then printf 'RESULT=LISTENERS_READY\nSTREAM_PLAYBACK_NOT_VERIFIED=1\nPROBE_COMPLETE=1\n';else printf 'RESULT=FAIL\nREASON=rtsp_listener_or_association_not_sustained\nPROBE_COMPLETE=1\n';fi
+"$BB" sync
+OBS_EOF
+"$BB" chmod 700 "$T/observe.sh" || fail observer_permission
+printf '%s\n' 'AP_MARKER_CLEARED_IN_RAM=1' 'HANDOFF_TO_LOCAL_RTSP_CANDIDATE=1' 'WATCH_WINDOW_SECONDS=300'
+"$BB" sync
+/bin/sh "$T/time-sync.sh" </dev/null >/dev/null 2>&1 &
+/bin/sh "$T/observe.sh" </dev/null &
+exit 0
